@@ -18,6 +18,7 @@ from . import strategy as bid_strategy
 from .ads import API_VERSION
 from .ads import Ads, AdsError
 from .config import ConfigError, Profile, format_customer_id, load_profile, log_dir
+from .hosting import Hosting, JsonFormatter, confirm_secret, hosting_from_env, json_logs, log_file_enabled
 from .writes import TOKEN_TTL_SECONDS, WriteRefused, Writer
 
 log = logging.getLogger("ads_pilot")
@@ -62,14 +63,20 @@ class KeywordIn(BaseModel):
 
 
 
-def setup_logging() -> None:
-    """Log to stderr (stdout belongs to the MCP protocol) and to logs/ads-pilot.log."""
+def setup_logging(hosting: Hosting | None = None) -> None:
+    """Log to stderr (stdout belongs to the MCP protocol in stdio mode) and, in stdio mode,
+    to logs/ads-pilot.log unless ADS_PILOT_LOG_FILE=0. ADS_PILOT_LOG_FORMAT=json writes one
+    JSON object per line, which Cloud Logging reads with severity."""
     if log.handlers:
         return
-    folder = log_dir()
-    folder.mkdir(parents=True, exist_ok=True)
-    fmt = logging.Formatter("%(asctime)s %(levelname)s %(message)s")
-    for handler in (logging.StreamHandler(sys.stderr), logging.FileHandler(folder / "ads-pilot.log", encoding="utf-8")):
+    hosting = hosting or Hosting()
+    handlers: list[logging.Handler] = [logging.StreamHandler(sys.stderr)]
+    if log_file_enabled(hosting):
+        folder = log_dir()
+        folder.mkdir(parents=True, exist_ok=True)
+        handlers.append(logging.FileHandler(folder / "ads-pilot.log", encoding="utf-8"))
+    fmt = JsonFormatter() if json_logs() else logging.Formatter("%(asctime)s %(levelname)s %(message)s")
+    for handler in handlers:
         handler.setFormatter(fmt)
         log.addHandler(handler)
     log.setLevel(logging.INFO)
@@ -885,11 +892,27 @@ def _describe_account(ads: Ads, profile: Profile, cid: str) -> dict[str, Any]:
 
 
 def main() -> None:
-    setup_logging()
     try:
+        hosting = hosting_from_env()
+    except ConfigError as e:
+        setup_logging()
+        log.error("Startup aborted: %s", e)
+        sys.exit(1)
+    setup_logging(hosting)
+    try:
+        if hosting.http:
+            confirm_secret(required=True)  # fail at start, not at the first write
         profile = load_profile()
     except ConfigError as e:
         log.error("Startup aborted: %s", e)
         sys.exit(1)
-    log.info("profile=%s customer=%s server starting", profile.name, profile.default_customer_id or "-")
-    create_server(profile).run(show_banner=False)
+    log.info("profile=%s customer=%s server starting (%s)", profile.name, profile.default_customer_id or "-",
+             f"http on {hosting.host}:{hosting.port}" if hosting.http else "stdio")
+    server = create_server(profile)
+    if not hosting.http:
+        server.run(show_banner=False)
+        return
+    log.warning("HTTP mode has no authentication yet: anyone who can reach %s:%s can use this profile. "
+                "Do not expose it publicly.", hosting.host, hosting.port)
+    # Stateless: every request stands alone, so any instance behind a load balancer can answer it.
+    server.run(transport="http", host=hosting.host, port=hosting.port, stateless_http=True, show_banner=False)
