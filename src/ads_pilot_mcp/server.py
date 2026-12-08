@@ -17,6 +17,7 @@ from . import bidding, conversions, negatives, pmax, portfolio, reports, revert,
 from . import strategy as bid_strategy
 from .ads import API_VERSION
 from .ads import Ads, AdsError
+from .changelog import ChangeLog
 from .config import ConfigError, Profile, format_customer_id, load_profile, log_dir
 from .writes import TOKEN_TTL_SECONDS, WriteRefused, Writer
 
@@ -75,9 +76,13 @@ def setup_logging() -> None:
     log.setLevel(logging.INFO)
 
 
-def create_server(profile: Profile, ads: Ads | None = None, log_folder: Path | None = None) -> FastMCP:
+def create_server(profile: Profile, ads: Ads | None = None, log_folder: Path | None = None,
+                  change_log: ChangeLog | None = None) -> FastMCP:
+    """change_log: where executed changes are stored, scoped to profile.tenant_id. Default: changes.jsonl in
+    log_folder (or ADS_PILOT_LOG_DIR / logs)."""
     ads = ads or Ads(profile)
     writer = Writer(profile, ads, log_folder or log_dir())
+    writer.change_log = change_log
     mcp = FastMCP("ads-pilot", instructions=INSTRUCTIONS)
 
     def where(customer_id: str | None, login_customer_id: str | None = None) -> dict[str, Any]:
@@ -285,7 +290,7 @@ def create_server(profile: Profile, ads: Ads | None = None, log_folder: Path | N
 
     @mcp.tool(annotations={"readOnlyHint": True})
     def recent_changes(limit: int = 20) -> dict[str, Any]:
-        """Show the latest changes executed by this server (from logs/changes.jsonl), newest first,
+        """Show the latest changes executed by this server (from the change log), newest first,
         with time, profile, account, object, old and new value. Useful to report or undo by hand."""
         log.info("profile=%s customer=- tool=recent_changes", profile.name)
         return {"profile": profile.name, "customer_id": None,
@@ -809,13 +814,10 @@ def create_server(profile: Profile, ads: Ads | None = None, log_folder: Path | N
         would need a delete (new keywords, new time windows, new lists) are refused with a reason.
         First call = dry run. Execute only after the user approved, with confirm=true and confirm_token.
         The confirm_token is valid for 15 minutes."""
-        entry = writer.find_change(str(change_id).strip())
-        if not entry:
-            raise fail("revert_change", None, WriteRefused(f"No change with change_id '{change_id}' in the change log."))
-        if entry.get("profile") != profile.name:
-            raise fail("revert_change", None, WriteRefused(
-                f"Change {change_id} was made with profile '{entry.get('profile')}', not '{profile.name}'. "
-                "Revert it with that profile."))
+        try:
+            entry = revert.find_entry(writer.store(), profile, str(change_id).strip())
+        except WriteRefused as e:
+            raise fail("revert_change", None, e) from e
 
         def build(cid, login):
             plan = revert.plan_revert(ads, cid, login, entry, profile)
