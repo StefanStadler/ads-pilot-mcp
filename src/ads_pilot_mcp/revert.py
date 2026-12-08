@@ -15,6 +15,7 @@ from typing import Any
 
 from . import bidding, conversions, negatives, pmax, portfolio, strategy, targeting, writes
 from .ads import Ads
+from .changelog import ChangeLog
 from .config import Profile
 from .writes import Plan, WriteRefused
 
@@ -60,6 +61,18 @@ def _norm(value: Any) -> Any:
     if isinstance(value, list):
         return [str(v).strip().lower() for v in value]
     return str(value).strip().lower() if value is not None else None
+
+
+def find_entry(change_log: ChangeLog, profile: Profile, change_id: str) -> dict:
+    """The logged change to revert, looked up under the profile's tenant only. A change of another tenant
+    gets the same answer as an unknown change_id, so its existence is not revealed."""
+    entry = change_log.get(profile.tenant_id, change_id)
+    if not entry:
+        raise WriteRefused(f"No change with change_id '{change_id}' in the change log.")
+    if entry.get("profile") != profile.name:
+        raise WriteRefused(f"Change {change_id} was made with profile '{entry.get('profile')}', not '{profile.name}'. "
+                           "Revert it with that profile.")
+    return entry
 
 
 def plan_revert(ads: Ads, cid: str, login: str | None, entry: dict, profile: Profile) -> Plan:

@@ -15,6 +15,9 @@ A profile file looks like this (see profiles/example.yaml):
       "123-456-7890": standard
     max_daily_budget: 100      # optional, highest daily budget per campaign
     max_budget_change_percent: 50   # optional, largest change per step
+
+Where profiles come from is behind ProfileSource, so a hosted setup can keep them elsewhere.
+Local use has a single tenant, DEFAULT_TENANT.
 """
 
 from __future__ import annotations
@@ -23,6 +26,7 @@ import os
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Protocol
 
 import yaml
 
@@ -31,6 +35,9 @@ PROJECT_DIR = Path(__file__).resolve().parents[2]
 ENV_PROFILE = "ADS_PILOT_PROFILE"
 ENV_PROFILES_DIR = "ADS_PILOT_PROFILES_DIR"
 ENV_LOG_DIR = "ADS_PILOT_LOG_DIR"
+
+# The tenant of local use (stdio, YAML profiles, logs/changes.jsonl). Change log lines without a tenant belong to it.
+DEFAULT_TENANT = "local"
 
 AUTH_KEYS = {
     "client_id",
@@ -88,6 +95,8 @@ class Profile:
     allowed_bidding_strategies: frozenset[str] | None = None  # None = all supported strategies
     conversion_remove_lookback_days: int = 90
     max_conversion_actions_per_call: int = 50
+    # Who the profile belongs to. Change log entries are stored and looked up under this tenant.
+    tenant_id: str = DEFAULT_TENANT
 
     def resolve_customer_id(self, customer_id: str | None) -> str:
         return normalize_customer_id(customer_id or self.default_customer_id)
@@ -119,8 +128,36 @@ def log_dir() -> Path:
     return Path(os.environ.get(ENV_LOG_DIR) or PROJECT_DIR / "logs")
 
 
+class ProfileSource(Protocol):
+    """Where profiles come from.
+
+    Contract for every implementation: get() returns a Profile whose tenant_id equals the given
+    tenant_id, and it never returns a profile of another tenant (raise ConfigError instead, with a
+    message that does not reveal whether the name exists for someone else). profile_name None means
+    the tenant's default profile. Invalid or missing profiles raise ConfigError.
+    """
+
+    def get(self, tenant_id: str, profile_name: str | None = None) -> Profile: ...
+
+
+class YamlProfileSource:
+    """The default: one YAML file per profile in ADS_PILOT_PROFILES_DIR (or profiles/).
+
+    Serves only DEFAULT_TENANT. Without a name it uses the ADS_PILOT_PROFILE env var.
+    """
+
+    def get(self, tenant_id: str, profile_name: str | None = None) -> Profile:
+        if tenant_id != DEFAULT_TENANT:
+            raise ConfigError(f"YAML profiles only serve the tenant '{DEFAULT_TENANT}'.")
+        return _load_yaml_profile(profile_name)
+
+
 def load_profile(name: str | None = None) -> Profile:
-    """Load the profile named by `name` or by the ADS_PILOT_PROFILE env var."""
+    """Load the profile named by `name` or by the ADS_PILOT_PROFILE env var (local tenant)."""
+    return YamlProfileSource().get(DEFAULT_TENANT, name)
+
+
+def _load_yaml_profile(name: str | None) -> Profile:
     name = name or os.environ.get(ENV_PROFILE)
     if not name:
         raise ConfigError(f"Environment variable {ENV_PROFILE} is not set (e.g. {ENV_PROFILE}=fjord).")
@@ -195,4 +232,5 @@ def load_profile(name: str | None = None) -> Profile:
         allowed_bidding_strategies=frozenset(str(s).strip().upper() for s in strategies) if strategies else None,
         conversion_remove_lookback_days=int(optional_number("conversion_remove_lookback_days") or 90),
         max_conversion_actions_per_call=int(optional_number("max_conversion_actions_per_call") or 50),
+        tenant_id=DEFAULT_TENANT,
     )

@@ -64,7 +64,7 @@ Details on conversion actions, including what the API allows per type: [docs/con
 3. **One profile per login.** Chosen at startup. Every response names profile and customer ID.
 4. **No deleting of campaigns, ad groups, ads or keywords,** only pause and enable. Removing works for things you can add back (negative keywords, locations, languages, search themes, list links, replaced text assets). The one final removal: conversion actions without data, at level `full`. No billing, users or account settings.
 5. **Budget limits.** Campaign budgets only up to `max_daily_budget` and at most `max_budget_change_percent` per step (default 50%), set in the profile. No shared budgets.
-6. **Change log.** Every executed change goes to `logs/changes.jsonl` with a unique `change_id`, time, profile, account, tool, object type and ID, name, old and new value.
+6. **Change log.** Every executed change goes to `logs/changes.jsonl` with a unique `change_id`, time, profile, account, tool, object type and ID, name, old and new value, and the tenant (`local` when run locally; older lines without it count as `local`).
 7. **Partial failures are reported.** Where several items go in one call (e.g. negative keywords), good ones go through and each failing one is named with Google's error code and a short explanation.
 8. **Undo.** `revert_change` puts the old value back after a dry run, and refuses if someone changed the value since.
 

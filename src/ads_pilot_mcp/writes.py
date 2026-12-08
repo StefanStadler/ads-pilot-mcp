@@ -9,7 +9,8 @@ Every write follows the same two calls:
    old and new values plus a confirm_token. Nothing changes.
 2. Execute (confirm=True + that confirm_token): the plan is built again from
    the live account. Only if it is identical to the dry run (same token) is it
-   sent for real, and every change is written to logs/changes.jsonl.
+   sent for real, and every change is written to the change log (by default
+   logs/changes.jsonl), under the profile's tenant.
 
 Guardrails: writes only for accounts whose access level in the profile allows the tool
 (read_only / standard / full), no deletes of campaigns, ad groups, ads or keywords, no billing,
@@ -34,6 +35,7 @@ from typing import Any, Callable
 from google.protobuf.field_mask_pb2 import FieldMask
 
 from .ads import Ads, MutateResult
+from .changelog import ChangeLog, FileChangeLog
 from .config import LEVELS, Profile, format_customer_id
 
 MAX_ITEMS = 50
@@ -86,6 +88,10 @@ class Plan:
 
 
 class Writer:
+    # Where executed changes go. None means the JSONL file in log_folder. Set it after construction to use
+    # another ChangeLog. Every read and write goes through it, scoped to self.profile.tenant_id.
+    change_log: ChangeLog | None = None
+
     def __init__(self, profile: Profile, ads: Ads, log_folder: Path):
         self.profile = profile
         self.ads = ads
@@ -184,21 +190,12 @@ class Writer:
                 "account changed in the meantime, or the server was restarted. Run the dry run again."
             )
 
-    def find_change(self, change_id: str) -> dict[str, Any] | None:
-        if not self.changelog.is_file():
-            return None
-        for line in self.changelog.read_text(encoding="utf-8").splitlines():
-            if line.strip() and f'"{change_id}"' in line:
-                entry = json.loads(line)
-                if entry.get("change_id") == change_id:
-                    return entry
-        return None
+    def store(self) -> ChangeLog:
+        return self.change_log or FileChangeLog(self.changelog)
 
     def recent_changes(self, limit: int) -> list[dict[str, Any]]:
-        if not self.changelog.is_file():
-            return []
-        lines = self.changelog.read_text(encoding="utf-8").splitlines()[-limit:]
-        return [json.loads(line) for line in reversed(lines) if line.strip()]
+        """The latest changes of this profile's tenant, newest first."""
+        return self.store().recent(self.profile.tenant_id, limit)
 
     def _token(self, tool: str, customer_id: str, plan: Plan, issued: int | None = None) -> str:
         """HMAC over profile, account, tool and planned changes. With issued, the time is part of it."""
@@ -212,32 +209,29 @@ class Writer:
         return f"{issued}.{digest}" if issued else digest
 
     def _log(self, tool: str, customer_id: str, changes: list[Change], extra: dict | None = None) -> list[str]:
-        """Append one line per change and return the change_ids."""
-        self.changelog.parent.mkdir(parents=True, exist_ok=True)
+        """Append one entry per change to the change log and return the change_ids."""
         now = datetime.now(timezone.utc).astimezone().isoformat(timespec="seconds")
-        ids = []
-        with self.changelog.open("a", encoding="utf-8") as f:
-            for change in changes:
-                change_id = uuid.uuid4().hex[:12]
-                ids.append(change_id)
-                entry = {
-                    "change_id": change_id,
-                    "time": now,
-                    "profile": self.profile.name,
-                    "customer_id": format_customer_id(customer_id),
-                    "tool": tool,
-                    "object": change.object,
-                    "field": change.field,
-                    "old": change.old,
-                    "new": change.new,
-                    "resource": change.resource,
-                    "object_type": change.object_type or None,
-                    "object_id": change.object_id or None,
-                    "name": change.name or None,
-                    **(extra or {}),
-                }
-                f.write(json.dumps(entry, ensure_ascii=False) + "\n")
-        return ids
+        entries = [
+            {
+                "change_id": uuid.uuid4().hex[:12],
+                "time": now,
+                "profile": self.profile.name,
+                "customer_id": format_customer_id(customer_id),
+                "tool": tool,
+                "object": change.object,
+                "field": change.field,
+                "old": change.old,
+                "new": change.new,
+                "resource": change.resource,
+                "object_type": change.object_type or None,
+                "object_id": change.object_id or None,
+                "name": change.name or None,
+                **(extra or {}),
+            }
+            for change in changes
+        ]
+        self.store().append(self.profile.tenant_id, entries)
+        return [entry["change_id"] for entry in entries]
 
 
 def _public(change: Change) -> dict[str, Any]:
