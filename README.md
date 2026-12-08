@@ -135,6 +135,39 @@ Restart Claude Desktop. Then ask for example: *"Show my ads-pilot profile"* or *
 
 Claude Code: `claude mcp add ads-pilot-acme -e ADS_PILOT_PROFILE=acme -- uv --directory /full/path/to/ads-pilot-mcp run ads-pilot-mcp`
 
+## Run as an HTTP service
+
+> **Not for the public internet yet.** HTTP mode has no sign-in: anyone who can reach the port can use the profile. Bind it to `127.0.0.1` (the default) or keep it on a private network. Authentication comes in a later version.
+
+Without settings the server speaks stdio, exactly as above. Environment variables switch it to Streamable HTTP:
+
+| Variable | Meaning |
+|---|---|
+| `ADS_PILOT_TRANSPORT` | `stdio` (default) or `http` |
+| `ADS_PILOT_HOST` | Bind address, default `127.0.0.1` |
+| `ADS_PILOT_PORT` or `PORT` | Port, default `8080` (Cloud Run sets `PORT`) |
+| `ADS_PILOT_CONFIRM_SECRET` | Key for confirm tokens, at least 32 characters. Required for `http`, so a dry run's token stays valid after a restart and on every instance. |
+| `ADS_PILOT_LOG_FORMAT` | `text` (default) or `json`: one JSON object per line with `severity`, for Cloud Logging |
+| `ADS_PILOT_LOG_FILE` | `0` skips `logs/ads-pilot.log` in stdio mode. In HTTP mode logs go to stderr only. |
+
+```bash
+ADS_PILOT_TRANSPORT=http ADS_PILOT_CONFIRM_SECRET=$(openssl rand -hex 32) ADS_PILOT_PROFILE=acme uv run ads-pilot-mcp
+```
+
+The MCP endpoint is then `http://127.0.0.1:8080/mcp`. Every request stands alone (stateless HTTP), so several instances can run behind one load balancer.
+
+With Docker: the image listens on `$PORT` (default 8080), runs as a non-root user and logs JSON. It never contains `profiles/` or `logs/`; mount the profile at `/profiles`.
+
+```bash
+docker build -t ads-pilot-mcp .
+```
+
+```bash
+docker run --rm -p 127.0.0.1:8080:8080 -e ADS_PILOT_PROFILE=acme -e ADS_PILOT_CONFIRM_SECRET=$(openssl rand -hex 32) -v "$PWD/profiles/acme.yaml:/profiles/acme.yaml:ro" ads-pilot-mcp
+```
+
+On Cloud Run, keep the confirm secret and the profile in Secret Manager, and allow only authenticated invocations until ads-pilot has its own sign-in. The change log (`changes.jsonl`) is written inside the container and lost when it stops, so it is not yet a durable record there.
+
 ## Landing page
 
 `site/` is the page at https://tbx.github.io/ads-pilot-mcp/, published by `.github/workflows/pages.yml` on every push that touches `site/`. After changing the hero headline, render the share image again:

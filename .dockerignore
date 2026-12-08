@@ -1,0 +1,20 @@
+# Only pyproject.toml, uv.lock, README.md, LICENSE and src/ are needed for the image.
+# Credentials and logs must never end up in it.
+profiles/
+logs/
+*.json
+.git/
+.github/
+.venv/
+.claude/
+**/__pycache__/
+*.pyc
+.pytest_cache/
+dist/
+docs/
+scripts/
+site/
+tests/
+.DS_Store
+Dockerfile
+.dockerignore

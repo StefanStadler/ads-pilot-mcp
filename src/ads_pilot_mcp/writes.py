@@ -23,7 +23,6 @@ import hashlib
 import hmac
 import json
 import re
-import secrets
 import time
 import uuid
 from dataclasses import asdict, dataclass, field
@@ -35,6 +34,7 @@ from google.protobuf.field_mask_pb2 import FieldMask
 
 from .ads import Ads, MutateResult
 from .config import LEVELS, Profile, format_customer_id
+from .hosting import confirm_secret
 
 MAX_ITEMS = 50
 TOKEN_TTL_SECONDS = 15 * 60  # confirm tokens of tools that use expiry are valid this long
@@ -90,7 +90,9 @@ class Writer:
         self.profile = profile
         self.ads = ads
         self.changelog = log_folder / "changes.jsonl"
-        self._secret = secrets.token_bytes(32)  # tokens are only valid while this server runs
+        # From ADS_PILOT_CONFIRM_SECRET if set (tokens survive restarts and work on every instance),
+        # otherwise random (tokens are only valid while this server runs).
+        self._secret = confirm_secret()
 
     def run(
         self,
